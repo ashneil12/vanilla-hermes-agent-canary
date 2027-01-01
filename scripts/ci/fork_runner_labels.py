@@ -37,6 +37,9 @@ JOB_KEY_RE = re.compile(r"^  [A-Za-z0-9_-]+:\s*(#.*)?$")
 TIMEOUT_RE = re.compile(r"^(\s+timeout-minutes:\s*)(\d+)(\s*(#.*)?)$")
 TIMEOUT_FACTOR = 4
 TIMEOUT_CAP = 360
+UPSTREAM_REPO_GUARD = "github.repository == 'NousResearch/hermes-agent'"
+INSTALL_E2E_UNGUARDED_JOBS = frozenset({"pick-releases", "leg-player"})
+INSTALL_E2E_ALWAYS_JOBS = frozenset({"report"})
 
 
 def rewrite(text: str) -> str:
@@ -77,6 +80,51 @@ def rewrite(text: str) -> str:
     return out
 
 
+def guard_install_e2e(text: str) -> str:
+    """Keep upstream's install-e2e.yml gated to NousResearch/hermes-agent on forks.
+
+    hermes-fork: forks carry no upstream v* release tags, so scheduled install-e2e runs
+    fail immediately in pick-releases and crash report on empty --tags JSON. Re-applying
+    the guard here ensures upstream-release-sync.yml preserves it if upstream edits
+    install-e2e.yml.
+    """
+    lines = text.splitlines(keepends=True)
+    in_jobs = False
+    starts: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if line.startswith("jobs:"):
+            in_jobs = True
+            continue
+        if in_jobs and line and not line.startswith((" ", "#", "\n", "\r")):
+            in_jobs = False
+        if in_jobs and JOB_KEY_RE.match(line.rstrip("\n")):
+            job_name = line.strip().split(":", 1)[0]
+            starts.append((i, job_name))
+
+    blocks = [
+        (starts[n][0], starts[n + 1][0] if n + 1 < len(starts) else len(lines), starts[n][1])
+        for n in range(len(starts))
+    ]
+    # Walk in reverse so inserted lines do not shift earlier block indices.
+    for start, end, job_name in reversed(blocks):
+        if job_name not in INSTALL_E2E_UNGUARDED_JOBS and job_name not in INSTALL_E2E_ALWAYS_JOBS:
+            continue
+        body = "".join(lines[start:end])
+        if UPSTREAM_REPO_GUARD in body:
+            continue
+        if job_name in INSTALL_E2E_ALWAYS_JOBS:
+            for i in range(start + 1, end):
+                if re.match(r"^    if:\s*always\(\)\s*(#.*)?$", lines[i].rstrip("\n")):
+                    lines[i] = f"    if: always() && {UPSTREAM_REPO_GUARD}\n"
+                    break
+            continue
+        insert_at = start + 1
+        while insert_at < end and re.match(r"^    name:\s*", lines[insert_at]):
+            insert_at += 1
+        lines.insert(insert_at, f"    if: {UPSTREAM_REPO_GUARD}\n")
+    return "".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true")
@@ -87,6 +135,8 @@ def main() -> int:
     for path in files:
         original = path.read_text(encoding="utf-8")
         updated = rewrite(original)
+        if path.name == "install-e2e.yml":
+            updated = guard_install_e2e(updated)
         if updated != original:
             changed.append(path)
             if not args.check:

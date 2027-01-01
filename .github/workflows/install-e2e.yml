@@ -84,6 +84,8 @@ jobs:
   # OS's matrix so all combos cover the same set.
   pick-releases:
     name: Pick release tags
+    # hermes-fork: this fork carries no upstream v* release tags; skip scheduled/manual runs here.
+    if: github.repository == 'NousResearch/hermes-agent'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -223,6 +225,8 @@ jobs:
   # looks it up by that name.
   leg-player:
     name: Upload leg player
+    # hermes-fork: skip on forks so no stray artifact uploads run when pick-releases is skipped.
+    if: github.repository == 'NousResearch/hermes-agent'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -246,7 +250,8 @@ jobs:
   # the per-OS aggregates.
   report:
     name: Result chart
-    if: always()
+    # hermes-fork: keep always() scoped to upstream so skipped fork runs do not parse empty tags.
+    if: always() && github.repository == 'NousResearch/hermes-agent'
     needs: [leg-player, pick-releases, linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
