@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import yaml
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "fork_runner_labels.py"
 spec = importlib.util.spec_from_file_location("fork_runner_labels", SCRIPT)
 mod = importlib.util.module_from_spec(spec)
@@ -62,3 +64,44 @@ def test_repo_workflows_use_no_larger_runners():
         p.name for p in sorted(workflows.glob("*.y*ml")) if mod.LARGE_RE.search(p.read_text(encoding="utf-8"))
     ]
     assert not offenders, f"run scripts/ci/fork_runner_labels.py: {offenders}"
+
+
+INSTALL_E2E_SAMPLE = """name: Install & Update E2E
+jobs:
+  pick-releases:
+    name: Pick release tags
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo pick
+  leg-player:
+    name: Upload leg player
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo upload
+  report:
+    name: Result chart
+    if: always()
+    needs: [leg-player, pick-releases]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo report
+"""
+
+
+def test_guard_install_e2e_adds_upstream_repo_guard_idempotently():
+    once = mod.guard_install_e2e(INSTALL_E2E_SAMPLE)
+    parsed = yaml.safe_load(once)
+    assert parsed["jobs"]["pick-releases"]["if"] == mod.UPSTREAM_REPO_GUARD
+    assert parsed["jobs"]["leg-player"]["if"] == mod.UPSTREAM_REPO_GUARD
+    assert parsed["jobs"]["report"]["if"] == f"always() && {mod.UPSTREAM_REPO_GUARD}"
+    assert mod.guard_install_e2e(once) == once
+
+
+def test_install_e2e_workflow_is_guarded_for_upstream_only():
+    wf = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "install-e2e.yml"
+    parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    jobs = parsed["jobs"]
+    for name in ("pick-releases", "leg-player", "report"):
+        cond = str(jobs[name].get("if", ""))
+        assert mod.UPSTREAM_REPO_GUARD in cond, f"install-e2e.yml job {name!r} missing upstream repo guard"
+
